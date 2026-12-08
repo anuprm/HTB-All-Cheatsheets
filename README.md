@@ -83,6 +83,7 @@ This repository includes a responsive landing page for **HTB-All-Cheatsheets + [
 - Responsive grid/list views, sorting, and pagination.
 - A Books shelf for longer PDFs, with chapter navigation (where available), lazy page previews, and in-document text search.
 - Saved reading positions, per-page PDF bookmarks, reading-progress indicators, and shareable position links.
+- Two-finger PDF pinch zoom (50%–400%) with one-finger panning when enlarged; Fit page / Fit width resets zoom. Markdown keeps normal browser pinch zoom.
 - Top and bottom Previous / Next controls, plus horizontal swipe page-turning in Single page and Two-page views when not zoomed or horizontally overflowing.
 - Browser fullscreen where supported, with a full-window fallback when embedded previews or browser permissions block it. Press F to toggle; Escape exits the fallback before closing the reader.
 - A single Light/Dark toggle in the header corner, with your device preference used on first visit and your choice remembered.

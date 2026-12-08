@@ -147,3 +147,8 @@ html[data-theme=dark] .view-toggle button.active,html[data-theme=dark] .page-but
 
 @media(max-width:760px){.fit-button{padding-left:8px;padding-right:8px}}
 @media(max-width:360px){.pdf-display-controls{gap:8px}.fit-button{padding-left:7px;padding-right:7px}}
+
+/* Phone polish: same two-row header, less empty space, equal-sized actions. */
+@media(max-width:760px){.topbar{min-height:0;padding:10px 16px;gap:8px}.topbar .breadcrumb{min-height:22px;gap:10px}.topbar .topbar-actions{gap:8px}.topbar .topbar-actions .header-action{height:40px;min-height:40px}.topbar .topbar-actions #site-theme{width:40px;min-width:40px;flex-basis:40px}}
+#reader #reader-body{touch-action:pan-x pan-y}
+#reader-body.is-pinching{overflow:hidden;user-select:none;-webkit-user-select:none}
