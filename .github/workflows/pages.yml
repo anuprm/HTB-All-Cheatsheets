@@ -47,7 +47,7 @@ jobs:
           mkdir _site
           cp index.html styles.css app.js _site/
           cp -R assets _site/
-          find . -type f -name '*.pdf' -not -path './_site/*' -not -path './.git/*' -not -path './_upstream-onechecksheet/*' | while IFS= read -r pdf; do
+          find . -type f -iname '*.pdf' -not -path './_site/*' -not -path './.git/*' -not -path './_upstream-onechecksheet/*' | while IFS= read -r pdf; do
             mkdir -p "_site/$(dirname "$pdf")"
             cp "$pdf" "_site/$pdf"
           done

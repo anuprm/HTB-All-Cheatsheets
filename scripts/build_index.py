@@ -1,5 +1,6 @@
 """Regenerate the static catalog whenever PDFs are added. Requires pypdf."""
-import json, re, argparse, shutil
+import json, re, argparse, shutil, hashlib
+from urllib.parse import quote
 from onechecksheet_index import build_onechecksheet
 from pathlib import Path
 from pypdf import PdfReader
@@ -39,14 +40,17 @@ DESCRIPTIONS = {
 }
 DEFAULTS = {'web':'Key techniques, practical commands, and quick references for web security.', 'ad':'Essential commands and attack techniques for Active Directory environments.', 'network':'A practical quick reference for reconnaissance and network assessment.', 'systems':'Core commands and techniques for navigating and assessing operating systems.', 'offensive':'Keep essential tools, commands, and hands-on workflows close at hand.', 'defense':'Investigate activity, recognize attack patterns, and sharpen your defenses.', 'mobile':'A focused reference for Android security testing and application assessment.', 'fundamentals':'Build your foundation with essential concepts and practical references.'}
 items=[]
-for f in sorted(ROOT.glob('**/*.pdf')):
+for f in sorted(p for p in ROOT.rglob('*') if p.is_file() and p.suffix.lower() == '.pdf'):
     if any(part in {'.git', '_site', '_upstream-onechecksheet', 'node_modules'} for part in f.parts): continue
+    relative = f.relative_to(ROOT)
+    is_book = any(part.lower() in {'book', 'books'} for part in relative.parts[:-1])
+    identity = f.stem if len(relative.parts) == 1 else 'htb-' + hashlib.sha256(relative.as_posix().encode()).hexdigest()[:16]
     stem=re.sub(r'_Module_Cheat_Sheet$', '', f.stem)
     title=' '.join(ACRONYMS.get(w.lower(), w) for w in stem.split('_')).replace('Wi Fi','Wi-Fi')
     cat=category(stem)
     try: pages=len(PdfReader(f).pages)
     except Exception: pages=None
-    items.append(dict(source="htb", format="pdf", sourceUrl="https://github.com/anuprm/HTB-All-Cheatsheets/blob/main/"+f.relative_to(ROOT).as_posix(), id=f.stem, file=f.relative_to(ROOT).as_posix(), title=title, category=cat, pages=pages, size=f.stat().st_size, description=DESCRIPTIONS.get(stem,DEFAULTS[cat])))
+    items.append(dict(source="htb", format="pdf", collection="book" if is_book else "cheatsheet", sourceUrl="https://github.com/anuprm/HTB-All-Cheatsheets/blob/main/"+quote(relative.as_posix()), id=identity, file=relative.as_posix(), title=title, category=cat, pages=pages, size=f.stat().st_size, description=("A longer read from your book collection. Pick up exactly where you left off." if is_book else DESCRIPTIONS.get(stem,DEFAULTS[cat]))))
 pdf_count = len(items)
 items.extend(build_onechecksheet(ROOT))
 (ROOT/'assets'/'catalog.json').write_text(json.dumps(items,indent=2)+'\n')
