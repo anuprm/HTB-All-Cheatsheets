@@ -1,0 +1,59 @@
+name: Deploy cheat sheet library
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '15 3 * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out website and HTB PDFs
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch OneCheckSheet Markdown
+        uses: actions/checkout@v4
+        with:
+          repository: anuprm/OneCheckSheet
+          ref: main
+          path: _upstream-onechecksheet
+          persist-credentials: false
+          sparse-checkout: |
+            README.md
+            Extra.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PDF metadata reader
+        run: pip install 'pypdf>=5,<7'
+      - name: Rebuild both catalogs
+        run: python scripts/build_index.py --onechecksheet _upstream-onechecksheet
+      - uses: actions/configure-pages@v5
+      - name: Stage website
+        run: |
+          mkdir _site
+          cp index.html styles.css app.js _site/
+          cp -R assets _site/
+          find . -type f -name '*.pdf' -not -path './_site/*' -not -path './.git/*' -not -path './_upstream-onechecksheet/*' | while IFS= read -r pdf; do
+            mkdir -p "_site/$(dirname "$pdf")"
+            cp "$pdf" "_site/$pdf"
+          done
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
