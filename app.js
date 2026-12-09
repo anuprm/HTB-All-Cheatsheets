@@ -132,8 +132,24 @@ $('#reset').addEventListener('click',()=>{state.query='';state.topic='all';state
 $('#menu-button').addEventListener('click',()=>{const open=$('#sidebar').classList.toggle('open');$('#mobile-shade').classList.toggle('open',open);$('#menu-button').setAttribute('aria-expanded',open)});
 $('#mobile-shade').addEventListener('click',closeMenu);
 document.addEventListener('keydown',e=>{if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)&&!$('#reader').open){e.preventDefault();$('#search').focus()}if(e.key==='Escape')closeMenu()});
-let pdfjsPromise;
-function getPdfjs(){if(!pdfjsPromise)pdfjsPromise=import('./assets/vendor/pdf.mjs').then(lib=>{lib.GlobalWorkerOptions.workerSrc=new URL('./assets/vendor/pdf.worker.mjs',import.meta.url).href;return lib});return pdfjsPromise}
+let pdfjsPromise,pdfEnginePromise;
+function getPdfjs(){if(!pdfjsPromise)pdfjsPromise=import('./assets/vendor/pdf.mjs').then(lib=>{lib.GlobalWorkerOptions.workerSrc=new URL('./assets/vendor/pdf.worker.mjs',import.meta.url).href;return lib}).catch(error=>{pdfjsPromise=null;throw error});return pdfjsPromise}
+// One reusable worker per tab, rather than downloading/starting one on every open.
+function getPdfEngine(){if(!pdfEnginePromise)pdfEnginePromise=getPdfjs().then(async lib=>{const worker=new lib.PDFWorker({name:'cheatsheet-reader'});await worker.promise;return{lib,worker}}).catch(error=>{pdfEnginePromise=null;throw error});return pdfEnginePromise}
+const pdfByteCache=new Map(),PDF_CACHE_LIMIT=16*1024*1024,PDF_CACHE_FILES=4;let pdfCacheBytes=0;
+function cachedPdfBytes(url){const bytes=pdfByteCache.get(url);if(!bytes)return null;pdfByteCache.delete(url);pdfByteCache.set(url,bytes);return bytes.slice()}
+function rememberPdfBytes(url,doc,task,size){
+ if(pdfByteCache.has(url)||size>PDF_CACHE_LIMIT/2)return;
+ // Wait for the normal download to finish; never force a full book download to cache it.
+ doc.getDownloadInfo().then(async()=>{if(task.destroyed)return;const bytes=await doc.getData();if(task.destroyed||bytes.byteLength>PDF_CACHE_LIMIT/2)return;
+  if(pdfByteCache.has(url)){pdfCacheBytes-=pdfByteCache.get(url).byteLength;pdfByteCache.delete(url)}
+  while(pdfByteCache.size&&(pdfCacheBytes+bytes.byteLength>PDF_CACHE_LIMIT||pdfByteCache.size>=PDF_CACHE_FILES)){const oldest=pdfByteCache.keys().next().value;pdfCacheBytes-=pdfByteCache.get(oldest).byteLength;pdfByteCache.delete(oldest)}
+  pdfByteCache.set(url,bytes);pdfCacheBytes+=bytes.byteLength;
+ }).catch(()=>{/* Switching or closing a document can cancel background cache work. */});
+}
+function warmPdfEngine(){const connection=navigator.connection;if(connection?.saveData||['slow-2g','2g'].includes(connection?.effectiveType))return;if(document.visibilityState!=='hidden')getPdfEngine().catch(()=>{})}
+function schedulePdfWarmup(){if('requestIdleCallback'in window)requestIdleCallback(warmPdfEngine,{timeout:2000});else setTimeout(warmPdfEngine,700)}
+for(const event of ['pointerover','pointerdown','focusin'])$('#cards').addEventListener(event,e=>{const button=e.target.closest('[data-open]');if(button&&state.items.some(item=>item.id===button.dataset.open&&item.format!=='markdown'))warmPdfEngine()},{passive:true});
 let pdfPageInputEditing=false;
 let currentItem=null,pdf=null,pdfLoadingTask=null,pdfPage=1,zoom=1,renderToken=0,documentToken=0,renderTask=null,textTask=null;
 function updateReaderBookmark(){if(!currentItem)return;const saved=state.saved.has(currentItem.id);$('#reader-bookmark').setAttribute('aria-pressed',saved);$('#reader-bookmark').setAttribute('aria-label',saved?'Remove bookmark':'Bookmark reference')}
@@ -149,6 +165,7 @@ async function openReader(id,startPage=null,resumeRatio=null){
  ++renderToken;renderTask?.cancel();textTask?.cancel();if(pdfLoadingTask){try{await pdfLoadingTask.destroy()}catch{}}if(token!==documentToken)return;
  pdfPageInputEditing=false;pdf=null;pdfLoadingTask=null;currentItem=item;pdfPage=startPage;zoom=1;
  const md=item.format==='markdown';
+ $('#pdf-workspace').classList.toggle('nav-closed',innerWidth<900);$('#pdf-nav-toggle').setAttribute('aria-expanded',innerWidth>=900);
  $('#reader').classList.toggle('markdown-mode',md);$('#bottom-page-controls').hidden=md;$('#reader').querySelector('.reader-bottom').classList.toggle('is-pdf',!md);$('#pdf-multi').hidden=true;$('#pdf-workspace').hidden=md;$('#page-slider').hidden=md;$('#reader-settings').hidden=true;$('#reader-settings-button').setAttribute('aria-expanded','false');applyReaderPreferences();
  $('#reading-position-label').textContent='Opening your reference…';$('#reading-progress-fill').style.width='0%';$('#pdf-tools').hidden=md;$('#reader-body').hidden=md;$('#markdown-tools').hidden=!md;$('#markdown-workspace').hidden=!md;
  $('#markdown-toc').classList.remove('open');$('#toc-toggle').setAttribute('aria-expanded','false');
@@ -160,7 +177,7 @@ async function openReader(id,startPage=null,resumeRatio=null){
  $('#pdf-canvas').dataset.renderedPage='';$('#pdf-canvas').dataset.renderedItem='';$('#page-total').textContent='—';$('#page-input').value=1;$('#reader-status').textContent='Loading your cheat sheet…';$('#reader-status').hidden=false;$('#pdf-page').style.display='none';updateReaderBookmark();
  if(!$('#reader').open)$('#reader').showModal();document.body.style.overflow='hidden';syncPdfHash();
  if(md){try{await renderMarkdown(item,token)}catch(error){if(token!==documentToken)return;console.error(error);$('#markdown-content').innerHTML='<p>Could not load this reference. Use the original source link above.</p>'}return}
- try{const lib=await getPdfjs();if(token!==documentToken)return;pdfLoadingTask=lib.getDocument({url,isEvalSupported:false});const doc=await pdfLoadingTask.promise;if(token!==documentToken){await doc.destroy();return}pdf=doc;pdfPage=Math.max(1,Math.min(startPage,pdf.numPages));$('#page-total').textContent=pdf.numPages;$('#page-input').max=pdf.numPages;$('#page-slider').max=pdf.numPages;renderPageBookmarks();restoringReading=false;await drawPage();if(token===documentToken)setupPdfNavigation(doc,token)}
+ try{const {lib,worker}=await getPdfEngine();if(token!==documentToken)return;const data=cachedPdfBytes(url);pdfLoadingTask=lib.getDocument({...(data?{data}:{url}),worker,isEvalSupported:false});const task=pdfLoadingTask;task.onProgress=({loaded,total})=>{if(token===documentToken&&!pdf&&total>0)$('#reader-status').textContent=`Loading your cheat sheet… ${Math.min(100,Math.round(loaded/total*100))}%`};const doc=await task.promise;if(token!==documentToken){await doc.destroy();return}pdf=doc;pdfPage=Math.max(1,Math.min(startPage,pdf.numPages));$('#page-total').textContent=pdf.numPages;$('#page-input').max=pdf.numPages;$('#page-slider').max=pdf.numPages;renderPageBookmarks();restoringReading=false;await drawPage();if(token===documentToken){rememberPdfBytes(url,doc,task,item.size||0);const prepare=()=>{if(token===documentToken&&$('#reader').open)setupPdfNavigation(doc,token)};if('requestIdleCallback'in window)requestIdleCallback(prepare,{timeout:700});else setTimeout(prepare,0)}}
  catch(err){if(token!==documentToken||!$('#reader').open)return;console.error(err);$('#reader-status').innerHTML='This PDF could not be loaded. <a href="'+esc(url)+'" target="_blank" rel="noopener">Open the original PDF instead ↗</a>';$('#reader-status').hidden=false;$('#pdf-page').style.display='none'}
 }
 async function drawPage(){
@@ -310,8 +327,12 @@ function saveReadingPosition(){
 $('#markdown-scroll').addEventListener('scroll',()=>{clearTimeout(positionTimer);positionTimer=setTimeout(updateReadingProgress,140)},{passive:true});
 $('#page-slider').addEventListener('input',e=>{if(pdf)$('#reading-position-label').textContent=`Jump to page ${e.target.value} of ${pdf.numPages}`});
 $('#page-slider').addEventListener('change',e=>goToPdfPage(Number(e.target.value)));
-$('#reader-settings-button').addEventListener('click',()=>{const open=$('#reader-settings').hidden;$('#reader-settings').hidden=!open;$('#reader-settings-button').setAttribute('aria-expanded',open)});
-$('#close-settings').addEventListener('click',()=>{$('#reader-settings').hidden=true;$('#reader-settings-button').setAttribute('aria-expanded','false')});
+function setReadingPreferencesOpen(open){$('#reader-settings').hidden=!open;$('#reader-settings-button').setAttribute('aria-expanded',String(open))}
+$('#reader-settings-button').addEventListener('click',()=>setReadingPreferencesOpen($('#reader-settings').hidden));
+$('#close-settings').addEventListener('click',()=>setReadingPreferencesOpen(false));
+function dismissReadingPreferences(e){if($('#reader-settings').hidden)return;const path=e.composedPath();if(!path.includes($('#reader-settings'))&&!path.includes($('#reader-settings-button')))setReadingPreferencesOpen(false)}
+document.addEventListener('pointerdown',dismissReadingPreferences,true);
+document.addEventListener('click',dismissReadingPreferences,true);
 document.querySelectorAll('.theme-picker [data-theme]').forEach(button=>button.addEventListener('click',()=>{readerPreferences.theme=button.dataset.theme;applyReaderPreferences()}));
 function resizeReadingText(delta){const ratio=readingRatio();readerPreferences.textSize=Math.max(14,Math.min(23,readerPreferences.textSize+delta));applyReaderPreferences();const el=$('#markdown-scroll');el.scrollTop=ratio*Math.max(0,el.scrollHeight-el.clientHeight)}
 $('#text-smaller').addEventListener('click',()=>resizeReadingText(-1));$('#text-larger').addEventListener('click',()=>resizeReadingText(1));
@@ -348,7 +369,6 @@ function highlightActiveThumbnail(){document.querySelectorAll('[data-pdf-page]')
 async function setupPdfNavigation(doc,token){
  $('#panel-contents').innerHTML='<p class="nav-empty">Looking for chapters…</p>';
  $('#panel-pages').innerHTML=Array.from({length:doc.numPages},(_,i)=>`<button class="page-preview" data-pdf-page="${i+1}" aria-label="Go to page ${i+1}"><span class="thumbnail-placeholder">${i+1}</span><canvas aria-hidden="true"></canvas><span class="preview-caption">${i+1}</span></button>`).join('');
- $('#pdf-workspace').classList.toggle('nav-closed',innerWidth<900);$('#pdf-nav-toggle').setAttribute('aria-expanded',innerWidth>=900);
  highlightActiveThumbnail();
  thumbnailObserver=new IntersectionObserver(entries=>{for(const entry of entries){if(entry.isIntersecting){thumbnailObserver?.unobserve(entry.target);thumbnailQueue.push({button:entry.target,page:Number(entry.target.dataset.pdfPage),doc,token})}}drainThumbnailQueue()},{root:$('#panel-pages'),rootMargin:'150px'});
  $('#panel-pages').querySelectorAll('[data-pdf-page]').forEach(b=>thumbnailObserver.observe(b));
@@ -356,7 +376,7 @@ async function setupPdfNavigation(doc,token){
  const outline=await doc.getOutline();if(token!==documentToken)return;
  function flatten(items,depth=0){return items.map(item=>{const index=pdfOutline.push(item)-1;return `<button class="outline-entry" data-outline="${index}" style="--depth:${Math.min(depth,5)}">${esc(item.title||'Untitled chapter')}</button>${item.items?.length?flatten(item.items,depth+1):''}`}).join('')}
  $('#panel-contents').innerHTML=outline?.length?flatten(outline):'<div class="nav-empty"><span class="outline-empty-icon">'+icon('book')+'</span><strong>No embedded chapters</strong><p>This PDF has no table of contents. Browse its pages or search for a word instead.</p><button class="browse-pages" data-show-pages>Browse pages '+icon('arrow-right')+'</button></div>';
- setPdfTab(outline?.length?'contents':'pages');if(token===documentToken)drawPage();
+ setPdfTab(outline?.length?'contents':'pages');
  }catch{if(token===documentToken){$('#panel-contents').innerHTML='<p class="nav-empty">Chapter navigation is unavailable for this document. Try Pages or Search.</p>';setPdfTab('pages')}}
 }
 async function drainThumbnailQueue(){
@@ -515,6 +535,6 @@ function leaveFullscreen(){fallbackFullscreen=false;try{const result=fullscreenE
 document.addEventListener('fullscreenchange',updateFullscreenControl);document.addEventListener('webkitfullscreenchange',updateFullscreenControl);
 $('#reader').addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(e.key.toLowerCase()==='f'){e.preventDefault();toggleReaderFullscreen()}if(currentItem?.format!=='markdown'&&pdf){if(e.key==='Home'){e.preventDefault();goToPdfPage(1)}if(e.key==='End'){e.preventDefault();goToPdfPage(pdf.numPages)}}});
 
-async function init(){try{const response=await fetch('assets/catalog.json?v=3.2');if(!response.ok)throw Error('Catalog unavailable');state.items=await response.json();state.saved=new Set([...state.saved].filter(id=>state.items.some(i=>i.id===id)));render();const params=new URLSearchParams(location.hash.slice(1));if(params.has('sheet'))openReader(params.get('sheet'),params.has('page')?Number(params.get('page')):null,params.has('pos')?Number(params.get('pos')):null)}catch(err){console.error(err);$('#cards').innerHTML='<p>Could not load the library. Please refresh the page or visit the <a href="https://github.com/anuprm/HTB-All-Cheatsheets">GitHub repository</a>.</p>'}}
+async function init(){try{const response=await fetch('assets/catalog.json?v=3.3');if(!response.ok)throw Error('Catalog unavailable');state.items=await response.json();state.saved=new Set([...state.saved].filter(id=>state.items.some(i=>i.id===id)));render();schedulePdfWarmup();const params=new URLSearchParams(location.hash.slice(1));if(params.has('sheet'))openReader(params.get('sheet'),params.has('page')?Number(params.get('page')):null,params.has('pos')?Number(params.get('pos')):null)}catch(err){console.error(err);$('#cards').innerHTML='<p>Could not load the library. Please refresh the page or visit the <a href="https://github.com/anuprm/HTB-All-Cheatsheets">GitHub repository</a>.</p>'}}
 addEventListener('hashchange',()=>{const params=new URLSearchParams(location.hash.slice(1));const id=params.get('sheet');if(id&&state.items.length)openReader(id,params.has('page')?Number(params.get('page')):null,params.has('pos')?Number(params.get('pos')):null);else if(!id&&$('#reader').open)closeReader()});
 init();

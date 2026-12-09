@@ -77,6 +77,8 @@ This repository includes a responsive landing page for **HTB-All-Cheatsheets + [
 
 - One search and topic system across both repositories, with source filters.
 - Full-text search for OneCheckSheet Markdown (PDF search matches metadata only).
+- Faster PDF startup through a reusable rendering worker, no duplicate first-page render, and a bounded in-tab cache for recently opened PDFs (up to four files / 16 MB; files larger than 8 MB are not retained).
+- Reading Preferences closes when you click or tap outside the panel; controls inside remain usable.
 - In-page PDF viewer with selectable text, Single page / Continuous / Two-page views, zoom, Fit Page / Fit Width controls, and deep links.
 - Sanitized Markdown reader with section navigation, code-copy buttons, and in-reference search.
 - Browser-local bookmarks and recently opened references, preserved across formats.
